@@ -1,0 +1,252 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // === Global Hardened Primitives ===
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isPhoneVerified() {
+      return isSignedIn()
+        && ('phone_number' in request.auth.token)
+        && request.auth.token.phone_number is string
+        && request.auth.token.phone_number.size() >= 8
+        && request.auth.token.phone_number.size() <= 20;
+    }
+
+    function isNotBlocked() {
+      return !exists(/databases/$(database)/documents/blockedUsers/$(request.auth.uid));
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email_verified == true
+          && request.auth.token.email == 'mohammadgaldhera77@gmail.com')
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // === Entity Validation Blueprints (Anti-Update-Gap) ===
+    function isValidAdmin(data) {
+      return data.keys().hasAll(['uid', 'label', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'label', 'createdAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 80
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBlockedUser(data) {
+      return data.keys().hasAll(['uid', 'phoneNumber', 'customerName', 'reason', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'phoneNumber', 'customerName', 'reason', 'createdAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.phoneNumber is string && data.phoneNumber.size() <= 20
+        && data.customerName is string && data.customerName.size() <= 60
+        && data.reason is string && data.reason.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'phoneNumber', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'phoneNumber', 'displayName', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.phoneNumber is string && data.phoneNumber.size() <= 20
+        && data.displayName is string && data.displayName.size() <= 60
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMenuItem(data) {
+      return data.keys().hasAll(['nameGu', 'descriptionGu', 'category', 'price', 'imageUrl', 'available', 'sortOrder', 'noteGu', 'updatedAt'])
+        && data.keys().hasOnly(['nameGu', 'descriptionGu', 'category', 'price', 'imageUrl', 'available', 'sortOrder', 'noteGu', 'updatedAt'])
+        && data.nameGu is string && data.nameGu.size() >= 1 && data.nameGu.size() <= 120
+        && data.descriptionGu is string && data.descriptionGu.size() <= 300
+        && data.category is string && data.category in ['stick', 'dish', 'lassi']
+        && data.price is number && data.price >= 1 && data.price <= 5000
+        && data.imageUrl is string && data.imageUrl.size() <= 300
+        && data.available is bool
+        && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 100
+        && data.noteGu is string && data.noteGu.size() <= 80
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPickupOrder(data) {
+      return data.keys().hasAll([
+          'tokenNumber', 'customerUid', 'customerName', 'customerPhone',
+          'pickupSlot', 'flavourPreference', 'notes', 'itemsSummary',
+          'items', 'totalItems', 'totalAmount', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'tokenNumber', 'customerUid', 'customerName', 'customerPhone',
+          'pickupSlot', 'flavourPreference', 'notes', 'itemsSummary',
+          'items', 'totalItems', 'totalAmount', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.tokenNumber is string && data.tokenNumber.size() >= 6 && data.tokenNumber.size() <= 16 && data.tokenNumber.matches('^YG-[0-9]{3,6}$')
+        && data.customerUid is string && data.customerUid.size() >= 1 && data.customerUid.size() <= 128 && data.customerUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 60
+        && data.customerPhone is string && data.customerPhone.size() >= 8 && data.customerPhone.size() <= 20
+        && data.pickupSlot is string && data.pickupSlot.size() >= 1 && data.pickupSlot.size() <= 48
+        && data.flavourPreference is string && data.flavourPreference.size() <= 160
+        && data.notes is string && data.notes.size() <= 200
+        && data.itemsSummary is string && data.itemsSummary.size() >= 1 && data.itemsSummary.size() <= 500
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 20 && data.items[0] is map
+        && data.totalItems is number && data.totalItems >= 1 && data.totalItems <= 100
+        && data.totalAmount is number && data.totalAmount >= 1 && data.totalAmount <= 50000
+        && data.status is string && data.status in ['pending', 'preparing', 'ready', 'completed', 'cancelled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidShopConfig(data) {
+      return data.keys().hasAll(['isOpen', 'estimatedWaitMinutes', 'shopHoursGu', 'addressGu', 'contactPhone', 'updatedAt'])
+        && data.keys().hasOnly(['isOpen', 'estimatedWaitMinutes', 'shopHoursGu', 'addressGu', 'contactPhone', 'updatedAt'])
+        && data.isOpen is bool
+        && data.estimatedWaitMinutes is number && data.estimatedWaitMinutes >= 1 && data.estimatedWaitMinutes <= 180
+        && data.shopHoursGu is string && data.shopHoursGu.size() <= 80
+        && data.addressGu is string && data.addressGu.size() <= 160
+        && data.contactPhone is string && data.contactPhone.size() <= 20
+        && data.updatedAt is timestamp;
+    }
+
+    // === Admins Allowlist ===
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(adminId) && isValidAdmin(incoming()) && isAdmin()
+        && incoming().uid == adminId
+        && incoming().createdAt == request.time;
+      allow update: if isSignedIn() && isValidId(adminId) && isValidAdmin(incoming()) && isAdmin()
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['label']);
+      allow delete: if isValidId(adminId) && isAdmin();
+    }
+
+    // === Blocked Users (Anti-Fake-Order Shield) ===
+    match /blockedUsers/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(userId) && isValidBlockedUser(incoming()) && isAdmin()
+        && incoming().uid == userId
+        && incoming().createdAt == request.time;
+      allow update: if isSignedIn() && isValidId(userId) && isValidBlockedUser(incoming()) && isAdmin()
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['reason', 'customerName', 'phoneNumber']);
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // === Private User Profiles (Strict PII Isolation) ===
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming())
+        && isOwner(userId)
+        && incoming().uid == request.auth.uid
+        && (isAdmin() || isEmailVerified() || (isPhoneVerified() && incoming().phoneNumber == request.auth.token.phone_number))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isOwner(userId)
+            && isEmailVerified()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phoneNumber', 'updatedAt']))
+          || (isOwner(userId)
+            && incoming().phoneNumber == existing().phoneNumber
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+          || (isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phoneNumber', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // === Shop Menu Items ===
+    match /menuItems/{itemId} {
+      allow get: if isValidId(itemId) && isSignedIn();
+      allow list: if isSignedIn() && (existing().available == true || isAdmin());
+      allow create: if isSignedIn() && isValidId(itemId) && isValidMenuItem(incoming()) && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(itemId) && isValidMenuItem(incoming()) && isAdmin()
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['nameGu', 'descriptionGu', 'category', 'price', 'imageUrl', 'available', 'sortOrder', 'noteGu', 'updatedAt']);
+      allow delete: if isValidId(itemId) && isAdmin();
+    }
+
+    // === Self-Pickup Orders (Verified Identity + Blocklist Enforcement) ===
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isSignedIn() && (
+        existing().customerUid == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().customerUid == request.auth.uid || isAdmin()
+      );
+      allow create: if isSignedIn() && isValidId(orderId) && isValidPickupOrder(incoming())
+        && incoming().customerUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (isPhoneVerified() && incoming().customerPhone == request.auth.token.phone_number && isNotBlocked())
+          || (isEmailVerified() && isNotBlocked())
+        );
+      allow update: if isSignedIn() && isValidId(orderId) && isValidPickupOrder(incoming())
+        && incoming().customerUid == existing().customerUid
+        && incoming().customerPhone == existing().customerPhone
+        && incoming().tokenNumber == existing().tokenNumber
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Shopkeeper Admin can progress or adjust order status
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          // Tier 2: Verified Customer can only cancel their own pending order (terminal states locked)
+          || (existing().customerUid == request.auth.uid
+            && existing().status == 'pending'
+            && incoming().status == 'cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    // === Shop Configuration ===
+    match /shopConfig/{configId} {
+      allow get: if isValidId(configId) && isSignedIn();
+      allow list: if isSignedIn() && existing().isOpen in [true, false];
+      allow create: if isSignedIn() && isValidId(configId) && isValidShopConfig(incoming()) && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(configId) && isValidShopConfig(incoming()) && isAdmin()
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isOpen', 'estimatedWaitMinutes', 'shopHoursGu', 'addressGu', 'contactPhone', 'updatedAt']);
+      allow delete: if isValidId(configId) && isAdmin();
+    }
+  }
+}

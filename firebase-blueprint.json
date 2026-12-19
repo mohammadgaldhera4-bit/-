@@ -1,0 +1,300 @@
+{
+  "entities": {
+    "Admin": {
+      "title": "Admin",
+      "description": "Trusted shopkeeper administrator account record keyed by Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the administrator.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "description": "Short role or display label for the shopkeeper.",
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin access was granted."
+        }
+      },
+      "required": ["uid", "label", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private customer or shopkeeper profile storing verified phone number and display name.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "phoneNumber": {
+          "type": "string",
+          "description": "Verified E.164 phone number from Firebase Phone Auth.",
+          "maxLength": 20
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Customer name used for pickup callout.",
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of first login."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last profile update."
+        }
+      },
+      "required": ["uid", "phoneNumber", "displayName", "createdAt", "updatedAt"]
+    },
+    "MenuItem": {
+      "title": "MenuItem",
+      "description": "Ice Dish Gola or Lassi item available at Yadgar Ice Dish Gola.",
+      "type": "object",
+      "properties": {
+        "nameGu": {
+          "type": "string",
+          "description": "Gujarati display name of the item.",
+          "maxLength": 120
+        },
+        "descriptionGu": {
+          "type": "string",
+          "description": "Short Gujarati description of ingredients and toppings.",
+          "maxLength": 300
+        },
+        "category": {
+          "type": "string",
+          "enum": ["stick", "dish", "lassi"],
+          "description": "Menu section identifier."
+        },
+        "price": {
+          "type": "number",
+          "description": "Unit price in INR (₹)."
+        },
+        "imageUrl": {
+          "type": "string",
+          "description": "Local asset path for item photography.",
+          "maxLength": 300
+        },
+        "available": {
+          "type": "boolean",
+          "description": "Whether the item is currently in stock for self-pickup."
+        },
+        "sortOrder": {
+          "type": "number",
+          "description": "Display ordering index."
+        },
+        "noteGu": {
+          "type": "string",
+          "description": "Concise ingredient callout (e.g. without cashews/almonds).",
+          "maxLength": 80
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last menu edit."
+        }
+      },
+      "required": ["nameGu", "descriptionGu", "category", "price", "imageUrl", "available", "sortOrder", "noteGu", "updatedAt"]
+    },
+    "PickupOrder": {
+      "title": "PickupOrder",
+      "description": "Verified self-pickup order placed by a phone-authenticated customer.",
+      "type": "object",
+      "properties": {
+        "tokenNumber": {
+          "type": "string",
+          "description": "Human-readable pickup queue token.",
+          "maxLength": 16,
+          "pattern": "^YG-[0-9]{3,6}$"
+        },
+        "customerUid": {
+          "type": "string",
+          "description": "Auth UID of the verified customer.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "customerName": {
+          "type": "string",
+          "description": "Customer name for counter pickup verification.",
+          "maxLength": 60
+        },
+        "customerPhone": {
+          "type": "string",
+          "description": "Verified E.164 phone number matching Auth token.",
+          "maxLength": 20
+        },
+        "pickupSlot": {
+          "type": "string",
+          "description": "Chosen self-pickup time window in Gujarati.",
+          "maxLength": 48
+        },
+        "flavourPreference": {
+          "type": "string",
+          "description": "Selected gola syrup flavours.",
+          "maxLength": 160
+        },
+        "notes": {
+          "type": "string",
+          "description": "Special preparation instructions.",
+          "maxLength": 200
+        },
+        "itemsSummary": {
+          "type": "string",
+          "description": "Compact single-line order summary.",
+          "maxLength": 500
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list of ordered items (max 20 entries)."
+        },
+        "totalItems": {
+          "type": "number",
+          "description": "Total unit quantity across all line items."
+        },
+        "totalAmount": {
+          "type": "number",
+          "description": "Total payable INR amount at pickup counter."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "preparing", "ready", "completed", "cancelled"],
+          "description": "Order lifecycle status."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the order was placed."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest status update."
+        }
+      },
+      "required": [
+        "tokenNumber",
+        "customerUid",
+        "customerName",
+        "customerPhone",
+        "pickupSlot",
+        "flavourPreference",
+        "notes",
+        "itemsSummary",
+        "items",
+        "totalItems",
+        "totalAmount",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ShopConfig": {
+      "title": "ShopConfig",
+      "description": "Store open/closed state, estimated pickup wait, and shop hours.",
+      "type": "object",
+      "properties": {
+        "isOpen": {
+          "type": "boolean",
+          "description": "Whether the shop is accepting new pickup orders."
+        },
+        "estimatedWaitMinutes": {
+          "type": "number",
+          "description": "Average preparation wait time in minutes."
+        },
+        "shopHoursGu": {
+          "type": "string",
+          "description": "Daily operating hours in Gujarati.",
+          "maxLength": 80
+        },
+        "addressGu": {
+          "type": "string",
+          "description": "Short pickup counter landmark or note.",
+          "maxLength": 160
+        },
+        "contactPhone": {
+          "type": "string",
+          "description": "Shop contact number shown for pickup help.",
+          "maxLength": 20
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last config update."
+        }
+      },
+      "required": ["isOpen", "estimatedWaitMinutes", "shopHoursGu", "addressGu", "contactPhone", "updatedAt"]
+    },
+    "BlockedUser": {
+      "title": "BlockedUser",
+      "description": "Customer UID blocked by the shopkeeper from placing new orders.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Blocked customer Auth UID.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "phoneNumber": {
+          "type": "string",
+          "description": "Phone number associated with the blocked customer.",
+          "maxLength": 20
+        },
+        "customerName": {
+          "type": "string",
+          "description": "Display name recorded when blocked.",
+          "maxLength": 60
+        },
+        "reason": {
+          "type": "string",
+          "description": "Short reason note entered by the shopkeeper.",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when blocked."
+        }
+      },
+      "required": ["uid", "phoneNumber", "customerName", "reason", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/Admin" },
+      "description": "Admin role allowlist keyed by Auth UID."
+    },
+    "/blockedUsers/{userId}": {
+      "schema": { "$ref": "#/entities/BlockedUser" },
+      "description": "Shopkeeper-managed blocklist preventing repeat fake orders."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private customer and shopkeeper profile documents (PII isolated)."
+    },
+    "/menuItems/{itemId}": {
+      "schema": { "$ref": "#/entities/MenuItem" },
+      "description": "Live shop menu catalog with prices and stock toggle."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/PickupOrder" },
+      "description": "Verified self-pickup orders scoped to owner or shopkeeper admin."
+    },
+    "/shopConfig/{configId}": {
+      "schema": { "$ref": "#/entities/ShopConfig" },
+      "description": "Shop open status, wait time, and counter pickup information."
+    }
+  }
+}

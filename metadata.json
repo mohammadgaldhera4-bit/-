@@ -1,0 +1,6 @@
+{
+  "name": "યાદગાર આઈસ ડીશ ગોલા",
+  "description": "રિયલ મોબાઈલ OTP વેરિફિકેશન સાથે સેલ્ફ-પિકઅપ ગોલા અને લસ્સી ઓર્ડરિંગ અને લાઈવ ટોકન એપ.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
