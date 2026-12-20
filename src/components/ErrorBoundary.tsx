@@ -21,7 +21,7 @@ export class ErrorBoundary extends Component<Props, State> {
     try {
       const parsed = JSON.parse(error.message) as { error?: string };
       if (parsed.error?.includes('Missing or insufficient permissions')) {
-        friendly = 'ડેટાબેઝ પરવાનગીની સમસ્યા આવી છે. ફરીથી લોગિન કરીને પ્રયાસ કરો.';
+        friendly = 'ડેટાબેઝ પરવાનગીની સમસ્યા આવી છે. કૃપા કરીને પેજ રીફ્રેશ કરીને ફરી પ્રયાસ કરો.';
       } else if (parsed.error?.includes('Quota exceeded')) {
         friendly = 'આજની ડેટાબેઝ મર્યાદા પૂરી થઈ ગઈ છે. આવતીકાલે ફરી પ્રયાસ કરો.';
       }

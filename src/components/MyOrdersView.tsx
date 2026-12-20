@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { CheckCircle2, Clock, Loader2, XCircle } from 'lucide-react';
 import type { PickupOrder } from '../types';
 import { ORDER_STATUS_META } from '../data/menuCatalog';
@@ -7,24 +6,18 @@ import { formatRupees } from '../lib/validation';
 interface MyOrdersViewProps {
   orders: PickupOrder[];
   loading: boolean;
-  onCancelOrder: (orderId: string) => Promise<void>;
   onGoToMenu: () => void;
+  shopContactPhone?: string;
 }
 
 const PROGRESS_STEPS = ['pending', 'preparing', 'ready', 'completed'] as const;
 
-export function MyOrdersView({ orders, loading, onCancelOrder, onGoToMenu }: MyOrdersViewProps) {
-  const [cancellingId, setCancellingId] = useState<string | null>(null);
-
-  async function handleCancel(orderId: string) {
-    setCancellingId(orderId);
-    try {
-      await onCancelOrder(orderId);
-    } finally {
-      setCancellingId(null);
-    }
-  }
-
+export function MyOrdersView({
+  orders,
+  loading,
+  onGoToMenu,
+  shopContactPhone = '',
+}: MyOrdersViewProps) {
   if (loading) {
     return (
       <div className="py-20 flex flex-col items-center justify-center text-slate-500 gap-3">
@@ -105,7 +98,6 @@ export function MyOrdersView({ orders, loading, onCancelOrder, onGoToMenu }: MyO
 
               <p className="mt-3 text-sm text-slate-600">{meta.helper}</p>
 
-              {/* Progress stepper */}
               {order.status !== 'cancelled' && (
                 <div className="mt-4 grid grid-cols-4 gap-2 text-xs">
                   {PROGRESS_STEPS.map((st, idx) => {
@@ -145,15 +137,13 @@ export function MyOrdersView({ orders, loading, onCancelOrder, onGoToMenu }: MyO
                 <span className="text-lg font-bold text-slate-900 tabular-nums">
                   કુલ {formatRupees(order.totalAmount)}
                 </span>
-                {order.status === 'pending' && (
-                  <button
-                    type="button"
-                    disabled={cancellingId === order.id}
-                    onClick={() => void handleCancel(order.id)}
-                    className="min-h-[44px] px-4 rounded-xl border border-rose-200 text-rose-700 text-xs font-semibold hover:bg-rose-50 transition-colors cursor-pointer disabled:opacity-50"
+                {order.status === 'pending' && shopContactPhone && (
+                  <a
+                    href={`tel:${shopContactPhone}`}
+                    className="min-h-[40px] inline-flex items-center px-3.5 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50"
                   >
-                    {cancellingId === order.id ? 'રદ થઈ રહ્યું છે...' : 'ઓર્ડર રદ કરો'}
-                  </button>
+                    રદ માટે કૉલ કરો
+                  </a>
                 )}
               </div>
             </article>

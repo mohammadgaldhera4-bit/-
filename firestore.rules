@@ -29,22 +29,6 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
-    function isEmailVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
-    function isPhoneVerified() {
-      return isSignedIn()
-        && ('phone_number' in request.auth.token)
-        && request.auth.token.phone_number is string
-        && request.auth.token.phone_number.size() >= 8
-        && request.auth.token.phone_number.size() <= 20;
-    }
-
-    function isNotBlocked() {
-      return !exists(/databases/$(database)/documents/blockedUsers/$(request.auth.uid));
-    }
-
     function isAdmin() {
       return isSignedIn() && (
         (request.auth.token.email_verified == true
@@ -162,37 +146,28 @@ service cloud.firestore {
       allow delete: if isValidId(userId) && isAdmin();
     }
 
-    // === Private User Profiles (Strict PII Isolation) ===
+    // === Private User Profiles (Admin / Signed-In Owners Only) ===
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
       allow create: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming())
         && isOwner(userId)
         && incoming().uid == request.auth.uid
-        && (isAdmin() || isEmailVerified() || (isPhoneVerified() && incoming().phoneNumber == request.auth.token.phone_number))
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming())
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          (isOwner(userId)
-            && isEmailVerified()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phoneNumber', 'updatedAt']))
-          || (isOwner(userId)
-            && incoming().phoneNumber == existing().phoneNumber
-            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
-          || (isAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phoneNumber', 'updatedAt']))
-        );
+        && (isOwner(userId) || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phoneNumber', 'updatedAt']);
       allow delete: if isValidId(userId) && isAdmin();
     }
 
-    // === Shop Menu Items ===
+    // === Shop Menu Items (Public Read for Available Items, Admin Write) ===
     match /menuItems/{itemId} {
-      allow get: if isValidId(itemId) && isSignedIn();
-      allow list: if isSignedIn() && (existing().available == true || isAdmin());
+      allow get: if isValidId(itemId);
+      allow list: if existing().available == true || isAdmin();
       allow create: if isSignedIn() && isValidId(itemId) && isValidMenuItem(incoming()) && isAdmin()
         && incoming().updatedAt == request.time;
       allow update: if isSignedIn() && isValidId(itemId) && isValidMenuItem(incoming()) && isAdmin()
@@ -201,46 +176,30 @@ service cloud.firestore {
       allow delete: if isValidId(itemId) && isAdmin();
     }
 
-    // === Self-Pickup Orders (Verified Identity + Blocklist Enforcement) ===
+    // === Self-Pickup Orders (No Customer Login Required; Strict Validation & Blocklist; Admin List/Manage) ===
     match /orders/{orderId} {
-      allow get: if isValidId(orderId) && isSignedIn() && (
-        existing().customerUid == request.auth.uid || isAdmin()
-      );
-      allow list: if isSignedIn() && (
-        existing().customerUid == request.auth.uid || isAdmin()
-      );
-      allow create: if isSignedIn() && isValidId(orderId) && isValidPickupOrder(incoming())
-        && incoming().customerUid == request.auth.uid
+      allow get: if isValidId(orderId) && (isAdmin() || existing().status in ['pending', 'preparing', 'ready', 'completed', 'cancelled']);
+      allow list: if isAdmin();
+      allow create: if isValidId(orderId) && isValidPickupOrder(incoming())
         && incoming().status == 'pending'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && (
-          isAdmin()
-          || (isPhoneVerified() && incoming().customerPhone == request.auth.token.phone_number && isNotBlocked())
-          || (isEmailVerified() && isNotBlocked())
-        );
+        && !exists(/databases/$(database)/documents/blockedUsers/$(incoming().customerUid));
       allow update: if isSignedIn() && isValidId(orderId) && isValidPickupOrder(incoming())
         && incoming().customerUid == existing().customerUid
         && incoming().customerPhone == existing().customerPhone
         && incoming().tokenNumber == existing().tokenNumber
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          // Tier 1: Shopkeeper Admin can progress or adjust order status
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
-          // Tier 2: Verified Customer can only cancel their own pending order (terminal states locked)
-          || (existing().customerUid == request.auth.uid
-            && existing().status == 'pending'
-            && incoming().status == 'cancelled'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
-        );
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
       allow delete: if isValidId(orderId) && isAdmin();
     }
 
-    // === Shop Configuration ===
+    // === Shop Configuration (Public Read, Admin Write) ===
     match /shopConfig/{configId} {
-      allow get: if isValidId(configId) && isSignedIn();
-      allow list: if isSignedIn() && existing().isOpen in [true, false];
+      allow get: if isValidId(configId);
+      allow list: if existing().isOpen in [true, false];
       allow create: if isSignedIn() && isValidId(configId) && isValidShopConfig(incoming()) && isAdmin()
         && incoming().updatedAt == request.time;
       allow update: if isSignedIn() && isValidId(configId) && isValidShopConfig(incoming()) && isAdmin()

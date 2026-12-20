@@ -4,7 +4,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   collection,
   doc,
@@ -16,11 +16,10 @@ import {
   query,
   serverTimestamp,
   setDoc,
-  updateDoc,
   where,
 } from 'firebase/firestore';
 import { Bell, CheckCircle2, Loader2, LogOut, ShoppingBag } from 'lucide-react';
-import { auth, db, handleFirestoreError, OperationType } from './lib/firebase';
+import { auth, db, googleProvider, handleFirestoreError, OperationType } from './lib/firebase';
 import {
   getNotificationPermission,
   isRunningInsideIframe,
@@ -29,6 +28,13 @@ import {
   showBrowserOrderNotification,
   triggerDeviceVibrate,
 } from './lib/orderAlert';
+import {
+  getOrCreateGuestUid,
+  getSavedCustomerProfile,
+  getSavedOrderIds,
+  saveCustomerProfile,
+  savePlacedOrderId,
+} from './lib/guestId';
 import {
   ADMIN_OWNER_EMAIL,
   CATEGORY_LABELS,
@@ -59,7 +65,6 @@ import {
   MAX_TOTAL_ITEMS,
 } from './lib/validation';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { OtpLoginGate } from './components/OtpLoginGate';
 import { MenuCard } from './components/MenuCard';
 import { CartDrawer } from './components/CartDrawer';
 import { MyOrdersView } from './components/MyOrdersView';
@@ -79,11 +84,14 @@ export default function App() {
 }
 
 function YadgarApp() {
-  const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
-  const [profileName, setProfileName] = useState('');
-  const [profilePhone, setProfilePhone] = useState('');
+  const [adminLoginBusy, setAdminLoginBusy] = useState(false);
+  const [adminLoginError, setAdminLoginError] = useState('');
+
+  const [guestUid] = useState<string>(() => getOrCreateGuestUid());
+  const [profileName, setProfileName] = useState<string>(() => getSavedCustomerProfile().name);
+  const [profilePhone, setProfilePhone] = useState<string>(() => getSavedCustomerProfile().phone);
 
   const [view, setView] = useState<ActiveView>('menu');
   const [selectedCategory, setSelectedCategory] = useState<'all' | MenuCategory>('all');
@@ -93,8 +101,9 @@ function YadgarApp() {
   const [cart, setCart] = useState<Record<string, number>>({});
   const [cartOpen, setCartOpen] = useState(false);
 
-  const [myOrders, setMyOrders] = useState<PickupOrder[]>([]);
-  const [ordersLoading, setOrdersLoading] = useState(true);
+  const [savedOrderIds, setSavedOrderIds] = useState<string[]>(() => getSavedOrderIds());
+  const [myOrdersMap, setMyOrdersMap] = useState<Record<string, PickupOrder>>({});
+  const [ordersLoading, setOrdersLoading] = useState(false);
   const [lastPlacedToken, setLastPlacedToken] = useState<string | null>(null);
 
   // Admin live order queue + instant alert state
@@ -110,18 +119,12 @@ function YadgarApp() {
   const soundEnabledRef = useRef(soundEnabled);
   soundEnabledRef.current = soundEnabled;
 
-  // Auth listener
+  // Background auth listener only for optional Shopkeeper Panel access
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
       if (!nextUser) {
         setIsAdmin(false);
-        setProfileName('');
-        setProfilePhone('');
-        setMyOrders([]);
-        setCart({});
-        setView('menu');
-        setAuthReady(true);
         return;
       }
 
@@ -138,26 +141,11 @@ function YadgarApp() {
         }
       }
       setIsAdmin(adminFlag);
-
-      try {
-        const profSnap = await getDoc(doc(db, 'users', nextUser.uid));
-        if (profSnap.exists()) {
-          const data = profSnap.data() as { displayName?: string; phoneNumber?: string };
-          if (data.displayName) setProfileName(data.displayName);
-          if (data.phoneNumber) setProfilePhone(data.phoneNumber);
-        } else if (nextUser.displayName) {
-          setProfileName(nextUser.displayName);
-        }
-      } catch {
-        // Profile may not exist yet
-      }
-
-      setAuthReady(true);
     });
     return unsub;
   }, []);
 
-  const loadMenuAndConfig = useCallback(async (uid: string, adminUser: boolean) => {
+  const loadMenuAndConfig = useCallback(async (adminUser: boolean) => {
     try {
       const menuQuery = adminUser
         ? query(collection(db, 'menuItems'), limit(50))
@@ -177,10 +165,8 @@ function YadgarApp() {
       } else {
         setMenuItems(DEFAULT_MENU_ITEMS);
       }
-    } catch (error) {
-      if (uid) {
-        handleFirestoreError(error, OperationType.LIST, 'menuItems');
-      }
+    } catch {
+      setMenuItems(DEFAULT_MENU_ITEMS);
     }
 
     try {
@@ -189,47 +175,63 @@ function YadgarApp() {
         setShopConfig(cfgSnap.data() as ShopConfig);
       }
     } catch {
-      // Use defaults until shopkeeper saves shopConfig/main
+      // Keep default shop config until shopkeeper saves custom values
     }
   }, []);
 
+  // Load menu & shop status immediately for everyone (NO login required!)
   useEffect(() => {
-    if (!authReady || !user) return;
-    void loadMenuAndConfig(user.uid, isAdmin);
-  }, [authReady, user, isAdmin, loadMenuAndConfig]);
+    void loadMenuAndConfig(isAdmin);
+  }, [isAdmin, loadMenuAndConfig]);
 
-  // Real-time orders strictly scoped to authenticated customer UID
+  // Real-time tracking strictly for this device's saved order IDs (max 10)
   useEffect(() => {
-    if (!authReady || !user) return;
-    const uid = user.uid;
-    const ordersPath = 'orders';
-    const q = query(
-      collection(db, ordersPath),
-      where('customerUid', '==', uid),
-      limit(25),
-    );
-    const unsub = onSnapshot(
-      q,
-      (snapshot) => {
-        const list: PickupOrder[] = snapshot.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<PickupOrder, 'id'>),
-        }));
-        list.sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
-        setMyOrders(list);
-        setOrdersLoading(false);
-      },
-      (error) => {
-        setOrdersLoading(false);
-        handleFirestoreError(error, OperationType.LIST, ordersPath);
-      },
-    );
-    return unsub;
-  }, [authReady, user]);
+    const idsToTrack = savedOrderIds.slice(0, 10);
+    if (idsToTrack.length === 0) {
+      setMyOrdersMap({});
+      setOrdersLoading(false);
+      return;
+    }
 
-  // Single live listener for Shopkeeper Admin (alerts work across every tab)
+    setOrdersLoading(true);
+    let firstBatchPending = idsToTrack.length;
+    const unsubs = idsToTrack.map((orderId) =>
+      onSnapshot(
+        doc(db, 'orders', orderId),
+        (snap) => {
+          if (snap.exists()) {
+            setMyOrdersMap((prev) => ({
+              ...prev,
+              [snap.id]: {
+                id: snap.id,
+                ...(snap.data() as Omit<PickupOrder, 'id'>),
+              },
+            }));
+          }
+          firstBatchPending -= 1;
+          if (firstBatchPending <= 0) setOrdersLoading(false);
+        },
+        () => {
+          firstBatchPending -= 1;
+          if (firstBatchPending <= 0) setOrdersLoading(false);
+        },
+      ),
+    );
+
+    return () => {
+      for (const unsub of unsubs) unsub();
+    };
+  }, [savedOrderIds]);
+
+  const myOrders = useMemo(() => {
+    return Object.values(myOrdersMap).sort(
+      (a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0),
+    );
+  }, [myOrdersMap]);
+
+  // Live listener for Shopkeeper Admin (alerts work across every tab)
   useEffect(() => {
-    if (!authReady || !user || !isAdmin) {
+    if (!user || !isAdmin) {
       setAdminOrders([]);
       setAdminOrdersLoading(true);
       knownPendingIdsRef.current = null;
@@ -278,14 +280,13 @@ function YadgarApp() {
       },
     );
     return unsub;
-  }, [authReady, user, isAdmin]);
+  }, [user, isAdmin]);
 
   const adminPendingCount = useMemo(
     () => adminOrders.filter((o) => o.status === 'pending').length,
     [adminOrders],
   );
 
-  // Update browser tab title when new pending orders arrive for the shopkeeper
   useEffect(() => {
     if (isAdmin && adminPendingCount > 0) {
       document.title = `(${adminPendingCount} નવો ઓર્ડર) ${SHOP_NAME_GU}`;
@@ -322,7 +323,7 @@ function YadgarApp() {
     setIncomingAlert({
       id: 'test-alert',
       tokenNumber: 'YG-1001',
-      customerUid: user?.uid || 'test',
+      customerUid: guestUid,
       customerName: 'ટેસ્ટ ઓર્ડર',
       customerPhone: '',
       pickupSlot: 'હમણાં',
@@ -339,33 +340,22 @@ function YadgarApp() {
     }
   }
 
-  async function handleLoginSuccess(enteredName: string) {
-    const current = auth.currentUser;
-    if (!current) return;
-    const cleanName = cleanText(enteredName, MAX_DISPLAY_NAME);
-    if (cleanName) {
-      setProfileName(cleanName);
-    }
-
+  async function handleAdminSignIn() {
+    setAdminLoginError('');
+    setAdminLoginBusy(true);
     try {
-      const ref = doc(db, 'users', current.uid);
-      const existingSnap = await getDoc(ref);
-      if (!existingSnap.exists()) {
-        await setDoc(ref, {
-          uid: current.uid,
-          phoneNumber: current.phoneNumber || '',
-          displayName: cleanName || current.displayName || '',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } else if (cleanName) {
-        await updateDoc(ref, {
-          displayName: cleanName,
-          updatedAt: serverTimestamp(),
-        });
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const code = (err as { code?: string })?.code ?? '';
+      if (code === 'auth/unauthorized-domain') {
+        setAdminLoginError(
+          `Firebase Console → Authorized domains માં "${window.location.hostname}" ઉમેરો.`,
+        );
+      } else {
+        setAdminLoginError('દુકાનદાર લોગિન પૂર્ણ થયું નથી. ફરીથી પ્રયાસ કરો.');
       }
-    } catch {
-      // Non-blocking profile save
+    } finally {
+      setAdminLoginBusy(false);
     }
   }
 
@@ -417,12 +407,7 @@ function YadgarApp() {
     flavourPreference: string;
     notes: string;
   }) {
-    if (!user) return;
-    const phone = details.customerPhone || user.phoneNumber || '';
-    if (!phone) {
-      throw new Error('Missing phone number');
-    }
-
+    const phone = details.customerPhone;
     const boundedItems = cartEntries.slice(0, MAX_ORDER_ITEMS).map((entry) => ({
       itemId: entry.item.id,
       nameGu: cleanText(entry.item.nameGu, 120),
@@ -447,7 +432,7 @@ function YadgarApp() {
 
     const payload = {
       tokenNumber,
-      customerUid: user.uid,
+      customerUid: guestUid,
       customerName: cleanText(details.customerName, MAX_DISPLAY_NAME),
       customerPhone: phone,
       pickupSlot: cleanText(details.pickupSlot, MAX_PICKUP_SLOT),
@@ -464,68 +449,19 @@ function YadgarApp() {
 
     try {
       await setDoc(doc(db, 'orders', orderId), payload);
-      // Save customer name & phone to private profile for quicker repeat ordering
-      try {
-        const userRef = doc(db, 'users', user.uid);
-        const existingUser = await getDoc(userRef);
-        if (!existingUser.exists()) {
-          await setDoc(userRef, {
-            uid: user.uid,
-            phoneNumber: phone,
-            displayName: payload.customerName,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          await updateDoc(userRef, {
-            displayName: payload.customerName,
-            phoneNumber: phone,
-            updatedAt: serverTimestamp(),
-          });
-        }
-      } catch {
-        // Non-blocking profile sync
-      }
+      const nextIds = savePlacedOrderId(orderId);
+      setSavedOrderIds(nextIds);
+      saveCustomerProfile(payload.customerName, phone);
+      setProfileName(payload.customerName);
+      setProfilePhone(phone);
       setCart({});
       setCartOpen(false);
       setLastPlacedToken(tokenNumber);
       setView('orders');
-      setProfileName(payload.customerName);
-      setProfilePhone(phone);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `orders/${orderId}`);
     }
-  }
-
-  async function handleCancelOrder(orderId: string) {
-    try {
-      await updateDoc(doc(db, 'orders', orderId), {
-        status: 'cancelled',
-        updatedAt: serverTimestamp(),
-      });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `orders/${orderId}`);
-    }
-  }
-
-  async function handleSignOut() {
-    await signOut(auth);
-  }
-
-  // Auth loading gate
-  if (!authReady) {
-    return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-[#F8FAFC] gap-3">
-        <Loader2 className="w-7 h-7 animate-spin text-[#7E1D5B]" />
-        <p className="text-sm font-medium text-slate-600">{SHOP_NAME_GU} ખુલી રહ્યું છે...</p>
-      </div>
-    );
-  }
-
-  // Mandatory OTP Verification Gate — menu never opens until verified!
-  if (!user) {
-    return <OtpLoginGate onLoginSuccess={(name) => void handleLoginSuccess(name)} />;
   }
 
   return (
@@ -563,27 +499,20 @@ function YadgarApp() {
           >
             મારા ઓર્ડર
           </button>
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={() => setView('admin')}
-              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
-                view === 'admin'
-                  ? 'border-[#7E1D5B] text-slate-900 font-semibold'
-                  : 'border-transparent hover:text-slate-900'
-              }`}
-            >
-              <span className="tabular-nums">
-                {adminPendingCount > 0 ? `દુકાનદાર (${adminPendingCount})` : 'દુકાનદાર પેનલ'}
-              </span>
-            </button>
-          )}
           <button
             type="button"
-            onClick={() => void handleSignOut()}
-            className="whitespace-nowrap shrink-0 py-1 border-b-2 border-transparent hover:text-rose-700 transition-colors cursor-pointer"
+            onClick={() => setView('admin')}
+            className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
+              view === 'admin'
+                ? 'border-[#7E1D5B] text-slate-900 font-semibold'
+                : 'border-transparent hover:text-slate-900'
+            }`}
           >
-            લોગઆઉટ
+            <span className="tabular-nums">
+              {isAdmin && adminPendingCount > 0
+                ? `દુકાનદાર (${adminPendingCount})`
+                : 'દુકાનદાર'}
+            </span>
           </button>
         </nav>
 
@@ -685,8 +614,7 @@ function YadgarApp() {
                 </h1>
 
                 <p className="mt-4 text-sm sm:text-base text-slate-600 leading-relaxed max-w-lg">
-                  {user.email ? `${user.email} વેરિફાઈડ છે. ` : ''}
-                  નીચેના મેનૂમાંથી તમારી પસંદગી ઉમેરો, ઓર્ડર આપો અને કાઉન્ટર પર સીધું પિકઅપ કરો.
+                  કોઈ લોગિનની જરૂર નથી — સીધું નીચેના મેનૂમાંથી તમારી પસંદગી ઉમેરો, નામ અને મોબાઈલ નંબર નાખો અને કાઉન્ટર પરથી પિકઅપ કરો.
                 </p>
 
                 <div className="mt-7 flex flex-wrap items-center gap-3">
@@ -788,32 +716,76 @@ function YadgarApp() {
           <MyOrdersView
             orders={myOrders}
             loading={ordersLoading}
-            onCancelOrder={handleCancelOrder}
+            shopContactPhone={shopConfig.contactPhone}
             onGoToMenu={() => setView('menu')}
           />
         )}
 
-        {view === 'admin' && isAdmin && (
-          <ShopkeeperDashboard
-            orders={adminOrders}
-            ordersLoading={adminOrdersLoading}
-            menuItems={menuItems}
-            shopConfig={shopConfig}
-            soundEnabled={soundEnabled}
-            notifPermission={notifPermission}
-            notifHint={notifHint}
-            onToggleSound={() => {
-              setSoundEnabled((prev) => {
-                const next = !prev;
-                if (next) playNewOrderChime();
-                return next;
-              });
-            }}
-            onEnableNotifications={() => void handleEnableNotifications()}
-            onTestAlert={handleTestAlert}
-            onConfigUpdated={setShopConfig}
-            onMenuSynced={() => loadMenuAndConfig(user.uid, true)}
-          />
+        {view === 'admin' && (
+          isAdmin ? (
+            <div className="space-y-6">
+              <div className="flex items-center justify-end">
+                <button
+                  type="button"
+                  onClick={() => void signOut(auth)}
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:text-rose-700 hover:border-rose-200 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>દુકાનદાર લોગઆઉટ ({user?.email})</span>
+                </button>
+              </div>
+              <ShopkeeperDashboard
+                orders={adminOrders}
+                ordersLoading={adminOrdersLoading}
+                menuItems={menuItems}
+                shopConfig={shopConfig}
+                soundEnabled={soundEnabled}
+                notifPermission={notifPermission}
+                notifHint={notifHint}
+                onToggleSound={() => {
+                  setSoundEnabled((prev) => {
+                    const next = !prev;
+                    if (next) playNewOrderChime();
+                    return next;
+                  });
+                }}
+                onEnableNotifications={() => void handleEnableNotifications()}
+                onTestAlert={handleTestAlert}
+                onConfigUpdated={setShopConfig}
+                onMenuSynced={() => loadMenuAndConfig(true)}
+              />
+            </div>
+          ) : (
+            <section className="max-w-md mx-auto bg-white border border-slate-200 rounded-2xl p-8 text-center animate-soft-in">
+              <h2 className="text-xl font-bold text-slate-900">દુકાનદાર પેનલ</h2>
+              <p className="mt-2 text-sm text-slate-600 leading-relaxed">
+                ગ્રાહકો માટે કોઈ લોગિન નથી. માત્ર બધા ઓર્ડર, ભાવ અને બ્લોકલિસ્ટ મેનેજ કરવા માટે દુકાનદાર એકાઉન્ટ ({ADMIN_OWNER_EMAIL}) થી ખોલો.
+              </p>
+              <button
+                type="button"
+                disabled={adminLoginBusy}
+                onClick={() => void handleAdminSignIn()}
+                className="mt-6 w-full min-h-[48px] px-6 rounded-xl bg-[#7E1D5B] text-white text-sm font-semibold hover:bg-[#631547] inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+              >
+                {adminLoginBusy ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>ખુલી રહ્યું છે...</span>
+                  </>
+                ) : (
+                  <span>દુકાનદાર પેનલ ખોલો</span>
+                )}
+              </button>
+              {user && !isAdmin && (
+                <p className="mt-3 text-xs text-rose-700">
+                  આ એકાઉન્ટ ({user.email}) દુકાનદાર તરીકે અધિકૃત નથી.
+                </p>
+              )}
+              {adminLoginError && (
+                <p className="mt-3 text-xs text-rose-700">{adminLoginError}</p>
+              )}
+            </section>
+          )
         )}
       </main>
 
@@ -823,18 +795,14 @@ function YadgarApp() {
           <p>
             {SHOP_NAME_GU} · {shopConfig.addressGu} · {shopConfig.shopHoursGu}
           </p>
-          <p className="tabular-nums">
-            {user.phoneNumber || user.email}
-          </p>
+          <p>સેલ્ફ-પિકઅપ · લોગિન વગર ઝડપી ઓર્ડર</p>
         </div>
       </footer>
 
-      {/* Compact Mobile Bottom Navigation (stays strictly within 15% sticky height cap) */}
+      {/* Compact Mobile Bottom Navigation */}
       <nav
         aria-label="મોબાઈલ નેવિગેશન"
-        className={`md:hidden fixed bottom-0 left-0 right-0 z-30 h-14 bg-white/95 backdrop-blur-md border-t border-slate-200 grid ${
-          isAdmin ? 'grid-cols-4' : 'grid-cols-3'
-        }`}
+        className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-14 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-3"
       >
         <button
           type="button"
@@ -854,24 +822,14 @@ function YadgarApp() {
         >
           મારા ઓર્ડર
         </button>
-        {isAdmin && (
-          <button
-            type="button"
-            onClick={() => setView('admin')}
-            className={`flex items-center justify-center text-xs font-semibold cursor-pointer tabular-nums ${
-              view === 'admin' ? 'text-[#7E1D5B]' : 'text-slate-600'
-            }`}
-          >
-            {adminPendingCount > 0 ? `ઓર્ડર (${adminPendingCount})` : 'દુકાનદાર'}
-          </button>
-        )}
         <button
           type="button"
-          onClick={() => void handleSignOut()}
-          className="flex items-center justify-center gap-1 text-xs font-semibold text-slate-600 cursor-pointer"
+          onClick={() => setView('admin')}
+          className={`flex items-center justify-center text-xs font-semibold cursor-pointer tabular-nums ${
+            view === 'admin' ? 'text-[#7E1D5B]' : 'text-slate-600'
+          }`}
         >
-          <LogOut className="w-3.5 h-3.5" />
-          <span>બહાર</span>
+          {isAdmin && adminPendingCount > 0 ? `ઓર્ડર (${adminPendingCount})` : 'દુકાનદાર'}
         </button>
       </nav>
 
@@ -881,7 +839,7 @@ function YadgarApp() {
         onClose={() => setCartOpen(false)}
         entries={cartEntries}
         defaultName={profileName}
-        defaultPhone={profilePhone || user.phoneNumber || ''}
+        defaultPhone={profilePhone}
         shopOpen={shopConfig.isOpen}
         activePendingCount={activePendingCount}
         isAdmin={isAdmin}

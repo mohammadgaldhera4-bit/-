@@ -131,7 +131,7 @@ export function CartDrawer({
       const msg = err instanceof Error ? err.message : '';
       if (msg.includes('Missing or insufficient permissions')) {
         setFormError(
-          'તમારું એકાઉન્ટ હાલ ઓર્ડર માટે બ્લોક થયેલું હોઈ શકે છે અથવા લોગિન ફરીથી કરવું પડશે.',
+          'આ મોબાઈલ/ડિવાઈસ પરથી હાલ ઓર્ડર સ્વીકારવાનું બંધ છે. કૃપા કરીને દુકાન પર સંપર્ક કરો.',
         );
       } else {
         setFormError('ઓર્ડર નોંધવામાં સમસ્યા આવી. કૃપા કરીને ફરી પ્રયાસ કરો.');
